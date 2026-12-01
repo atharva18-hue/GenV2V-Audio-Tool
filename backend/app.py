@@ -20,9 +20,25 @@ UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
 RESULTS_DIR.mkdir(parents=True, exist_ok=True)
 
 ALLOWED_EXT = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".ogg"}
+# Styles shipped by the AnimeGAN2 torch.hub repo used in apply_animegan.py.
+# Anything else would make torch.hub fail deep inside the pipeline worker,
+# so reject it up front with a clear 400 instead.
+ALLOWED_STYLES = {
+    "face_paint_512_v2", "face_paint_512_v1", "celeba_distill",
+    "paprika", "hayao", "shinkai",
+}
+ALLOWED_RESOLUTIONS = {"720", "1080"}
+# Cap uploads so one huge file cannot fill the server disk mid-pipeline.
+MAX_UPLOAD_BYTES = 500 * 1024 * 1024  # 500 MB
 JOBS = {}
 app = Flask(__name__)
+app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_BYTES
 CORS(app)
+
+
+@app.errorhandler(413)
+def _upload_too_large(_error):
+    return jsonify({"error": "File too large (max 500 MB)"}), 413
 
 def allowed_file(filename):
     ext = Path(filename).suffix.lower()
@@ -98,6 +114,10 @@ def api_convert():
 
     style = request.form.get("style", "face_paint_512_v2")
     resolution = request.form.get("resolution", "720")
+    if style not in ALLOWED_STYLES:
+        return jsonify({"error": f"Unsupported style '{style}'"}), 400
+    if resolution not in ALLOWED_RESOLUTIONS:
+        return jsonify({"error": f"Unsupported resolution '{resolution}'"}), 400
     job_id = uuid.uuid4().hex
     filename = f"{job_id}_{safe_filename(f.filename)}"
     save_path = UPLOADS_DIR / filename
