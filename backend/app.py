@@ -1,14 +1,25 @@
 # backend/app.py
+
 import os
+
 import uuid
+
 import shutil
+
 import threading
+
 import subprocess
+
 from pathlib import Path
+
 from flask import Flask, request, jsonify, send_from_directory, abort
+
 from flask_cors import CORS
+
 import sys 
+
 from werkzeug.utils import secure_filename
+
 
 # ---------- Configuration ----------
 ROOT = Path(__file__).resolve().parent.parent
@@ -16,10 +27,13 @@ SCRIPTS_DIR = ROOT / "scripts"
 UPLOADS_DIR = ROOT / "backend_uploads"
 RESULTS_DIR = ROOT / "backend_results"
 
+
 UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
 RESULTS_DIR.mkdir(parents=True, exist_ok=True)
 
+
 ALLOWED_EXT = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".ogg"}
+
 # Styles shipped by the AnimeGAN2 torch.hub repo used in apply_animegan.py.
 # Anything else would make torch.hub fail deep inside the pipeline worker,
 # so reject it up front with a clear 400 instead.
@@ -27,18 +41,24 @@ ALLOWED_STYLES = {
     "face_paint_512_v2", "face_paint_512_v1", "celeba_distill",
     "paprika", "hayao", "shinkai",
 }
+
 ALLOWED_RESOLUTIONS = {"720", "1080"}
+
 # Cap uploads so one huge file cannot fill the server disk mid-pipeline.
 MAX_UPLOAD_BYTES = 500 * 1024 * 1024  # 500 MB
+
 JOBS = {}
+
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_BYTES
 CORS(app)
 
 
+
 @app.errorhandler(413)
 def _upload_too_large(_error):
     return jsonify({"error": "File too large (max 500 MB)"}), 413
+
 
 def allowed_file(filename):
     ext = Path(filename).suffix.lower()
@@ -52,9 +72,9 @@ def update_job(job_id, **kwargs):
     job.update(kwargs)
 
 def pipeline_worker(job_id, input_path, style, resolution):
+    outdir = RESULTS_DIR / f"{job_id}"
     try:
         update_job(job_id, status="running", progress=1, message="Starting pipeline")
-        outdir = RESULTS_DIR / f"{job_id}"
         outdir.mkdir(parents=True, exist_ok=True)
 
         # 1. Extract
@@ -67,7 +87,8 @@ def pipeline_worker(job_id, input_path, style, resolution):
         update_job(job_id, progress=25, message="Resizing frames")
         frames_resized = outdir / "frames_resized"
         w, h = (1920, 1080) if resolution == "1080" else (1280, 720)
-        subprocess.check_call([sys.executable, str(SCRIPTS_DIR / "resize_frames.py"), "--in_dir", str(frames_dir), "--out_dir", str(frames_resized), "--width", str(w), "--height", str(h)])
+        subprocess.check_call([sys.executable, str(SCRIPTS_DIR / "resize_frames.py"), "--in_dir", str(frames_dir), "--out_dir", str(frames_resized), "--width", 
+str(w), "--height", str(h)])
 
         # 3. Stylize (Fixed Arguments)
         update_job(job_id, progress=40, message="Applying Anime Style")
@@ -94,7 +115,8 @@ def pipeline_worker(job_id, input_path, style, resolution):
         # 5. Reassemble
         update_job(job_id, progress=90, message="Creating video")
         final_video = outdir / f"{job_id}_final_anime.mp4"
-        subprocess.check_call([sys.executable, str(SCRIPTS_DIR / "reassemble.py"), "--frames", str(smooth_dir), "--out", str(final_video), "--fps", "30", "--audio", str(input_path)])
+        subprocess.check_call([sys.executable, str(SCRIPTS_DIR / "reassemble.py"), "--frames", str(smooth_dir), "--out", str(final_video), "--fps", "30", 
+"--audio", str(input_path)])
 
         # Finish
         result_path = RESULTS_DIR / f"{job_id}_final_anime.mp4"
@@ -104,6 +126,19 @@ def pipeline_worker(job_id, input_path, style, resolution):
     except Exception as e:
         print(f"Job failed: {e}")
         update_job(job_id, status="error", message=f"Error: {e}", progress=0)
+        # A failed job has no usable result, so drop its partial output
+        # (frames, resized frames, ...) instead of leaving it on disk.
+        shutil.rmtree(outdir, ignore_errors=True)
+    finally:
+        # The upload is only needed while the pipeline runs — its audio is
+        # muxed into the final video in step 5, and the finished result is
+        # already copied to RESULTS_DIR. Delete it so uploads (up to
+        # 500 MB each) do not accumulate on disk job after job.
+        try:
+            Path(input_path).unlink(missing_ok=True)
+        except OSError:
+            pass
+
 
 @app.route("/api/convert", methods=["POST"])
 def api_convert():
@@ -123,14 +158,17 @@ def api_convert():
     save_path = UPLOADS_DIR / filename
     f.save(save_path)
     
+
     JOBS[job_id] = {"status": "queued", "progress": 0, "message": "Queued", "result": None}
     
     threading.Thread(target=pipeline_worker, args=(job_id, save_path, style, resolution), daemon=True).start()
     return jsonify({"jobId": job_id})
 
+
 @app.route("/api/status/<job_id>", methods=["GET"])
 def api_status(job_id):
     return jsonify(JOBS.get(job_id) or {"error": "Not found"})
+
 
 @app.route("/api/result/<job_id>", methods=["GET"])
 def api_result(job_id):
@@ -143,11 +181,13 @@ def api_result(job_id):
     
     return jsonify({"downloadUrl": f"/download/{result_path.name}"})
 
+
 @app.route("/download/<filename>", methods=["GET"])
 def download_file(filename):
     path = RESULTS_DIR / filename
     if not path.exists(): abort(404)
     return send_from_directory(RESULTS_DIR, filename, as_attachment=True)
+
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=7860, debug=True, threaded=True)
